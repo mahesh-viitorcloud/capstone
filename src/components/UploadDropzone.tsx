@@ -40,8 +40,8 @@ export function UploadDropzone({
         onDrop={drop}
       >
         <Upload size={18} />
-        <strong>{busy ? 'Indexing…' : 'Drop requirement files'}</strong>
-        <p>PDF, Word, Markdown, or text. Text files are indexed. PDF and Word need a paste until a parser is connected.</p>
+        <strong>{busy ? 'Storing…' : 'Drop requirement files'}</strong>
+        <p>PDF, Word, Markdown, or text. Text files are stored in the vector database. PDF and Word need a paste until a parser is connected.</p>
         <label className="btn primary">
           Browse
           <input
@@ -71,8 +71,8 @@ export function UploadDropzone({
             placeholder={'Overview\nWhat the client asked for.\n\nIn scope\n- The user can …'}
           />
         </label>
-        <button className="btn" type="submit" disabled={busy || text.trim().length < 20}>
-          Index notes
+        <button className="btn" type="submit" disabled={busy || text.trim().length === 0}>
+          Store notes
         </button>
       </form>
     </div>

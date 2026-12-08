@@ -1,7 +1,7 @@
 export type IssueType = 'Story' | 'Task' | 'Bug'
 export type PriorityLevel = 'High' | 'Medium' | 'Low'
 export type StoryWorkflowStatus = 'draft' | 'approved' | 'pushed'
-export type DocStatus = 'processing' | 'ready' | 'error'
+export type DocStatus = 'processing' | 'ready' | 'error' | 'deleted'
 export type DocType = 'sow' | 'spec' | 'meeting_notes'
 export type ScopeStatus = 'in_scope' | 'out_of_scope' | 'ambiguous' | 'not_found'
 export type EstimationScale = 'points' | 'hours'

@@ -164,6 +164,7 @@ button { cursor: pointer; }
 .doc-status.ready, .status-pill.pushed { background: #dcfff1; color: var(--green); }
 .doc-status.error, .status-pill.draft { background: #fff7d6; color: var(--amber); }
 .doc-status.processing { background: var(--blue-soft); color: var(--blue); }
+.doc-status.deleted { background: #f1f2f4; color: #626f86; }
 .status-pill.approved { background: var(--blue-soft); color: var(--blue); }
 .banner { margin-top: 12px; padding: 8px 10px; border-radius: 4px; background: #dcfff1; color: var(--green); }
 .banner.bad { background: #ffeceb; color: var(--red); }

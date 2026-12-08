@@ -38,15 +38,15 @@ export function PlanChat({ projectId }: { projectId: string }) {
     <section className="plan-chat">
       <div className="transcript">
         {turns.length === 0 ? (
-          <p className="muted">Ask about the requirement, or describe the work. I answer from what is already here, and I plan when you describe new work.</p>
+          <p className="muted">Ask about a stored requirement file or pasted notes. The AI answers from the vector database. Describe new work and it is stored there, then planned.</p>
         ) : null}
         {turns.map((turn) => (
           <article key={turn.id} className={turn.role === 'user' ? 'bubble pm' : 'bubble ai'}>
-            <p className="who">{turn.role === 'user' ? 'You' : 'Assistant'}</p>
+            <p className="who">{turn.role === 'user' ? 'You' : 'AI'}</p>
             <p className="bubble-text">{turn.text}</p>
           </article>
         ))}
-        {chat.isPending ? <p className="muted">Thinking…</p> : null}
+        {chat.isPending ? <p className="muted">Reading the vector database…</p> : null}
         <div ref={endRef} />
       </div>
       <form className="composer" onSubmit={(event) => void submit(event)}>

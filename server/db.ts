@@ -6,6 +6,7 @@ import { analyzeDocuments, piecesForIndex, prepareDocumentText } from './engine'
 import type { GeneratedStory, ScopeBrief } from './engine'
 import { boardCredential } from './secrets'
 import { groundQuestion, inferDocType, retrieveChunks, toStructuredStory, validateStories } from './rag'
+import { askVectors, indexVectors } from './vector/client.ts'
 import type { RagChunk } from './rag'
 import type {
   ClientSummary,
@@ -220,15 +221,15 @@ export function addDocument(
     status: 'ready',
     summarySnippet: snippet(prepared.text),
   }
-  const previous = db.documents.find((item) => item.projectId === project.id && item.name === doc.name && item.status === 'ready')
+  const previous = relatedDocument(project.id, doc.name, doc.text)
   if (previous) {
+    previous.name = doc.name
     previous.text = doc.text
     previous.docType = doc.docType
     previous.uploadedAt = doc.uploadedAt
     previous.summarySnippet = doc.summarySnippet
     previous.status = 'ready'
-    db.chunks = db.chunks.filter((chunk) => chunk.docId !== previous.id)
-    db.chunks.push(...chunkDocument(previous))
+    delete previous.error
     reconcileProject(project, true)
     return { ok: true, document: publicDoc(previous) }
   }
@@ -240,13 +241,50 @@ export function addDocument(
 
 export function deleteDocument(projectId: string, documentId: string): boolean {
   const doc = db.documents.find((item) => item.id === documentId && item.projectId === projectId)
-  if (!doc) return false
-  db.documents = db.documents.filter((item) => item.id !== documentId)
+  if (!doc || doc.status === 'deleted') return false
+  doc.status = 'deleted'
   db.chunks = db.chunks.filter((chunk) => chunk.docId !== documentId)
   const project = db.projects.find((item) => item.id === projectId)
   if (project) reconcileProject(project, true)
   else save()
   return true
+}
+
+function relatedDocument(projectId: string, name: string, text: string): DocRecord | undefined {
+  const named = db.documents.find(
+    (item) => item.projectId === projectId && item.status !== 'error' && item.name.toLowerCase() === name.toLowerCase(),
+  )
+  if (named) return named
+  const key = nameKey(name)
+  const byName = db.documents.filter(
+    (item) => item.projectId === projectId && item.status === 'deleted' && nameKey(item.name) === key && key.length > 2,
+  )
+  if (byName.length === 1) return byName[0]
+  let best: { doc: DocRecord; score: number } | undefined
+  for (const item of db.documents) {
+    if (item.projectId !== projectId || item.status !== 'deleted' || !item.text.trim()) continue
+    const score = textOverlap(item.text, text)
+    if (score >= 0.6 && (!best || score > best.score)) best = { doc: item, score }
+  }
+  return best?.doc
+}
+
+function nameKey(name: string): string {
+  return name
+    .toLowerCase()
+    .replace(/\.[a-z0-9]+$/, '')
+    .replace(/\s*(?:copy|\(\d+\)|\[\d+\]|v\d+|revised|final|updated?)$/g, '')
+    .replace(/[^a-z0-9]+/g, '')
+}
+
+function textOverlap(left: string, right: string): number {
+  const words = (value: string) => new Set(value.toLowerCase().split(/[^a-z0-9]+/).filter((word) => word.length > 2))
+  const a = words(left)
+  const b = words(right)
+  if (a.size < 8 || b.size < 8) return 0
+  let shared = 0
+  for (const word of a) if (b.has(word)) shared += 1
+  return shared / (a.size + b.size - shared)
 }
 
 export function ask(project: ProjectRecord, question: string, documentId?: string): ScopeMessage {
@@ -281,10 +319,9 @@ export function ask(project: ProjectRecord, question: string, documentId?: strin
 
 export function projectChat(project: ProjectRecord, message: string): { text: string; planned: boolean; documentId?: string } {
   const text = message.trim()
-  if (isChatQuestion(text)) {
-    const chunks = listChunks(project.id)
-    const answer = groundQuestion(text, retrieveChunks(chunks, project.clientId, project.id, text))
-    return { text: spokenAnswer(text, answer), planned: false }
+  if (isChatQuestion(text) || isKeywordLookup(text)) {
+    const stored = askVectors(project.clientId, project.id, text)
+    return { text: stored.answer, planned: false }
   }
   const saved = addDocument(project, promptFileName(), text)
   if (!saved.ok || saved.document.status !== 'ready') {
@@ -295,6 +332,25 @@ export function projectChat(project: ProjectRecord, message: string): { text: st
   const plan = projectPlan(project, saved.document.id)
   const stories = listStories(project.id, saved.document.id)
   return { text: planSpeech(brief, plan.totalHours, stories), planned: true, documentId: saved.document.id }
+}
+
+function chunkUploadedAt(chunk: ChunkRecord): string {
+  return db.documents.find((doc) => doc.id === chunk.docId)?.uploadedAt ?? ''
+}
+
+function syncProjectVectors(projectId: string): void {
+  const chunks = db.chunks
+    .filter((chunk) => chunk.projectId === projectId)
+    .map((chunk) => ({ ...chunk, uploadedAt: chunkUploadedAt(chunk) }))
+  const clientId = chunks[0]?.clientId ?? db.projects.find((project) => project.id === projectId)?.clientId
+  if (!clientId) return
+  indexVectors(projectId, clientId, chunks)
+}
+
+function isKeywordLookup(text: string): boolean {
+  const words = text.split(/\s+/).filter(Boolean)
+  if (words.length === 0 || words.length > 3) return false
+  return !/\b(is|are|was|were|shall|must|should|need|needs|will|can|could|lets|allow)\b/i.test(text)
 }
 
 function isChatQuestion(text: string): boolean {
@@ -309,39 +365,15 @@ function promptFileName(): string {
   return `Prompt ${now.getDate()} ${month} ${pad(now.getHours())}-${pad(now.getMinutes())}-${pad(now.getSeconds())}.txt`
 }
 
-function spokenAnswer(question: string, answer: { scopeStatus: string; citations: { excerpt: string }[] }): string {
-  const excerpts = answer.citations.map((item) => item.excerpt.replace(/\s+/g, ' ').trim()).filter(Boolean)
-  if (/\bname\b/i.test(question)) {
-    for (const excerpt of excerpts) {
-      const found = excerpt.match(/\bname is\s+([A-Za-z][A-Za-z' -]{0,40})/i)
-      if (!found) continue
-      const person = found[1].trim()
-      return `Your name is ${person.charAt(0).toUpperCase()}${person.slice(1)}.`
-    }
-  }
-  if (answer.scopeStatus === 'not_found' || excerpts.length === 0) {
-    return "I don't see that in the requirements yet. Describe the work and I will plan it."
-  }
-  if (/^(what is in scope|what is included|whats included)\b/i.test(question)) {
-    return `In scope: ${excerpts.map((item) => item.replace(/\.$/, '')).join('; ')}.`
-  }
-  if (/out of scope|excluded|not included/i.test(question)) {
-    return `Left out: ${excerpts.map((item) => item.replace(/\.$/, '')).join('; ')}.`
-  }
-  if (answer.scopeStatus === 'out_of_scope') return `That's out of scope. ${excerpts[0]}`
-  if (answer.scopeStatus === 'ambiguous') return `That is still open. ${excerpts[0]}`
-  return excerpts[0]
-}
-
 function planSpeech(brief: ScopeBrief, hours: number, stories: DraftStory[]): string {
   if (stories.length === 0) {
     const pending = brief.openQuestions[0]
     return pending
-      ? `I saved that. Nothing new to estimate yet. Still to confirm: ${pending}`
-      : 'I saved that, but I could not turn it into work tickets. Say what someone can do, what is left out, or what still needs a decision.'
+      ? `I stored that in the vector database. Nothing new to estimate yet. Still to confirm: ${pending}`
+      : 'I stored that in the vector database, but I could not turn it into work tickets. Say what someone can do, what is left out, or what still needs a decision.'
   }
   const count = `${stories.length} work ${stories.length === 1 ? 'ticket' : 'tickets'}`
-  const parts = [`I've planned that as ${count}, about ${hours} hours. The other tabs now follow this prompt.`]
+  const parts = [`I've stored that in the vector database and planned it as ${count}, about ${hours} hours. The other tabs now follow this prompt.`]
   if (brief.inScope.length > 0) parts.push(`In scope: ${brief.inScope.slice(0, 4).join('; ')}.`)
   if (brief.outOfScope.length > 0) parts.push(`Left out: ${brief.outOfScope.slice(0, 4).join('; ')}.`)
   if (brief.openQuestions.length > 0) parts.push(`Still to confirm: ${brief.openQuestions.slice(0, 2).join(' ')}`)
@@ -692,7 +724,8 @@ function quoteSnippet(text: string): string {
 }
 
 function chunkDocument(doc: DocRecord): ChunkRecord[] {
-  const parts = piecesForIndex(doc.text)
+  const parsed = piecesForIndex(doc.text)
+  const parts = parsed.length > 0 ? parsed : [{ section: 'Document', content: doc.text.trim() }].filter((part) => part.content.length > 0)
   const chunks: ChunkRecord[] = []
   let sequence = db.chunks.filter((chunk) => chunk.docType === doc.docType).length
   for (const part of parts) {
@@ -754,6 +787,7 @@ function reconcileProject(project: ProjectRecord, clearMessages = false): void {
   generateStories(project, undefined, 'flat')
   pruneBoard(project)
   save()
+  syncProjectVectors(project.id)
 }
 
 function pruneBoard(project: ProjectRecord): void {

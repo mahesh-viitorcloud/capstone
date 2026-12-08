@@ -51,7 +51,7 @@ const docSchema = z.object({
   name: z.string(),
   docType: z.enum(['sow', 'spec', 'meeting_notes']),
   uploadedAt: z.string(),
-  status: z.enum(['processing', 'ready', 'error']),
+  status: z.enum(['processing', 'ready', 'error', 'deleted']),
   summarySnippet: z.string(),
   error: z.string().optional(),
 })
