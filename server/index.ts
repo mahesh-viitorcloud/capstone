@@ -1,5 +1,22 @@
+import { existsSync, readFileSync } from 'node:fs'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
 import express from 'express'
 import { z } from 'zod'
+
+const envFile = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '.env')
+if (existsSync(envFile)) {
+  for (const line of readFileSync(envFile, 'utf8').split(/\r?\n/)) {
+    const separator = line.indexOf('=')
+    if (separator <= 0) continue
+    const name = line.slice(0, separator).trim()
+    const value = line.slice(separator + 1).trim().replace(/^['"]|['"]$/g, '')
+    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(name) || !value) continue
+    if (name !== 'CURSOR_API_KEY' && name in process.env && process.env[name]) continue
+    process.env[name] = value
+  }
+}
+import { textFromPdf } from './pdf.ts'
 import { mcpClient } from './mcp/orchestrator.ts'
 import { buildQualityReport } from './mcp/quality.ts'
 import { groundQuestion, retrieveChunks } from './rag.ts'
@@ -36,10 +53,13 @@ const SESSIONS: Record<string, { pmName: string; clientIds: string[] }> = {
 }
 
 const askBody = z.object({ question: z.string().trim().min(1).max(2000), documentId: z.string().optional() })
-const uploadBody = z.object({
-  filename: z.string().trim().min(1).max(180),
-  text: z.string().max(200_000),
-})
+const uploadBody = z
+  .object({
+    filename: z.string().trim().min(1).max(180),
+    text: z.string().max(200_000).optional(),
+    pdfBase64: z.string().max(12_000_000).optional(),
+  })
+  .refine((body) => body.text !== undefined || body.pdfBase64 !== undefined, { message: 'Send PDF or text.' })
 const generateBody = z.object({
   docIds: z.array(z.string()).optional(),
   granularity: z.enum(['flat', 'epics']).optional(),
@@ -67,7 +87,7 @@ const pushBody = z.object({ storyIds: z.array(z.string()).min(1) })
 type Session = { pmName: string; clientIds: string[] }
 
 const app = express()
-app.use(express.json({ limit: '2mb' }))
+app.use(express.json({ limit: '12mb' }))
 
 app.get('/api/health', (_req, res) => {
   res.json({ ok: true })
@@ -113,15 +133,25 @@ app.get('/api/projects/:projectId/documents', (req, res) => {
   res.json(listDocuments(project.id))
 })
 
-app.post('/api/projects/:projectId/documents', (req, res) => {
+app.post('/api/projects/:projectId/documents', async (req, res) => {
   const project = authorize(res, req.params.projectId)
   if (!project) return
   const parsed = uploadBody.safeParse(req.body)
   if (!parsed.success) {
-    res.status(400).json({ message: 'Send a file name and the requirement text.' })
+    res.status(400).json({ message: 'Send a PDF or a text file.' })
     return
   }
-  const result = addDocument(project, parsed.data.filename, parsed.data.text)
+  let text = parsed.data.text ?? ''
+  if (parsed.data.pdfBase64 || parsed.data.filename.toLowerCase().endsWith('.pdf')) {
+    try {
+      const bytes = Buffer.from(parsed.data.pdfBase64 ?? '', 'base64')
+      text = await textFromPdf(bytes)
+    } catch (error) {
+      res.status(400).json({ message: error instanceof Error ? error.message : 'That PDF could not be read.' })
+      return
+    }
+  }
+  const result = addDocument(project, parsed.data.filename, text)
   if (!result.ok) {
     res.status(400).json({ message: result.message })
     return
@@ -158,7 +188,7 @@ app.get('/api/projects/:projectId/messages', (req, res) => {
   res.json(listMessages(project.id, queryId(req)))
 })
 
-app.post('/api/projects/:projectId/chat', (req, res) => {
+app.post('/api/projects/:projectId/chat', async (req, res) => {
   const project = authorize(res, req.params.projectId)
   if (!project) return
   const parsed = z.object({ message: z.string().trim().min(1).max(8000) }).safeParse(req.body)
@@ -166,7 +196,13 @@ app.post('/api/projects/:projectId/chat', (req, res) => {
     res.status(400).json({ message: 'Type a message first.' })
     return
   }
-  res.json(projectChat(project, parsed.data.message))
+  try {
+    res.json(await projectChat(project, parsed.data.message))
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : 'The assistant could not answer.'
+    console.error(detail)
+    res.status(500).json({ message: detail })
+  }
 })
 
 app.post('/api/projects/:projectId/ask', (req, res) => {

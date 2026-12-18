@@ -238,13 +238,49 @@ function termScore(question: string, chunk: RagChunk): number {
   return score
 }
 
+const MISSING =
+  "I don't have that stored in the vector database yet. Drop a requirement file, paste the notes, or tell me in the chat and I will store it."
+
+export function ragAnswer(question: string, chunks: RagChunk[]): { answer: string; citations: Citation[] } {
+  const useful = chunks
+    .filter((chunk) => {
+      const content = chunk.content.trim()
+      return content.length > 0 && !content.endsWith('?')
+    })
+    .filter((chunk, index, all) => all.findIndex((item) => item.content.trim() === chunk.content.trim()) === index)
+    .slice(0, 3)
+  if (useful.length === 0) return { answer: MISSING, citations: [] }
+  const lines = useful.map((chunk) => {
+    const section = chunk.sectionOrPage.trim()
+    const where = section && section.toLowerCase() !== 'document' ? `${chunk.docName}, ${section}` : chunk.docName
+    return `${where}: ${passageFor(question, chunk.content)}`
+  })
+  return {
+    answer: `From the stored requirements:\n${lines.join('\n')}`,
+    citations: useful.map(toCitation),
+  }
+}
+
+function passageFor(question: string, content: string): string {
+  const flat = content.trim().replace(/\s+/g, ' ')
+  const terms = question
+    .toLowerCase()
+    .split(/[^a-z0-9]+/)
+    .filter((word) => word.length > 3 && !STOP.has(word))
+  const sentences = flat.split(/(?<=[.!?])\s+/).filter(Boolean)
+  if (terms.length === 0 || sentences.length <= 1) return flat
+  const matched = sentences.filter((sentence) => terms.some((term) => sentence.toLowerCase().includes(term)))
+  return (matched.length > 0 ? matched : sentences).slice(0, 2).join(' ')
+}
+
 function toCitation(chunk: RagChunk): Citation {
+  const excerpt = (chunk.quoteSnippet || chunk.content).trim().replace(/\s+/g, ' ').slice(0, 280)
   return {
     chunkId: chunk.id,
     docName: chunk.docName,
     docType: chunk.docType,
-    sectionOrPage: chunk.sectionOrPage,
-    excerpt: chunk.quoteSnippet,
+    sectionOrPage: chunk.sectionOrPage || 'Document',
+    excerpt: excerpt || chunk.content.trim().slice(0, 280),
   }
 }
 

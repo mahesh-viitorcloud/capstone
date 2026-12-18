@@ -5,9 +5,12 @@ import { fileURLToPath } from 'node:url'
 import { analyzeDocuments, piecesForIndex, prepareDocumentText } from './engine'
 import type { GeneratedStory, ScopeBrief } from './engine'
 import { boardCredential } from './secrets'
-import { groundQuestion, inferDocType, retrieveChunks, toStructuredStory, validateStories } from './rag'
+import { groundQuestion, inferDocType, ragAnswer, retrieveChunks, toStructuredStory, validateStories } from './rag'
+import { answerWithCursor } from './llm.ts'
 import { askVectors, indexVectors } from './vector/client.ts'
+import type { VectorChunk } from './vector/client.ts'
 import type { RagChunk } from './rag'
+import type { Citation, ScopeStatus } from '../src/types/index.ts'
 import type {
   ClientSummary,
   DocType,
@@ -289,8 +292,29 @@ function textOverlap(left: string, right: string): number {
 
 export function ask(project: ProjectRecord, question: string, documentId?: string): ScopeMessage {
   const chunks = db.chunks.filter((chunk) => chunk.projectId === project.id && (!documentId || chunk.docId === documentId))
-  const retrieved = retrieveChunks(chunks, project.clientId, project.id, question)
-  const qa = groundQuestion(question, retrieved)
+  const trimmed = question.trim()
+  const listing = /^(what is in scope|what is included|whats included|what is out of scope|list out of scope|what is excluded|what is not included)\b/i.test(trimmed)
+  const keyword = retrieveChunks(chunks, project.clientId, project.id, trimmed)
+  let retrieved = keyword
+  let spoken = ''
+  if (!listing && !/\b(sso|saml|single sign-on|single sign on)\b/i.test(trimmed)) {
+    const stored = askVectors(project.clientId, project.id, trimmed)
+    const hits = closestHits(stored.hits.filter((hit) => !documentId || hit.docId === documentId)).map(asRagChunk)
+    if (hits.length > 0) {
+      retrieved = hits
+      spoken = ragAnswer(trimmed, hits).answer
+    }
+  }
+  const grounded = groundQuestion(trimmed, retrieved)
+  const rag = spoken ? ragAnswer(trimmed, retrieved) : null
+  const qa = rag
+    ? {
+        ...grounded,
+        answer: spoken || rag.answer,
+        citations: rag.citations.length > 0 ? rag.citations : grounded.citations,
+        scopeStatus: grounded.scopeStatus === 'not_found' && retrieved.length > 0 ? scopeFromChunks(retrieved) : grounded.scopeStatus,
+      }
+    : grounded
   const now = new Date().toISOString()
   const user: ScopeMessage = {
     id: `msg-${randomUUID()}`,
@@ -317,11 +341,29 @@ export function ask(project: ProjectRecord, question: string, documentId?: strin
   return reply
 }
 
-export function projectChat(project: ProjectRecord, message: string): { text: string; planned: boolean; documentId?: string } {
+export async function projectChat(
+  project: ProjectRecord,
+  message: string,
+): Promise<{ text: string; planned: boolean; documentId?: string; citations?: Citation[] }> {
   const text = message.trim()
   if (isChatQuestion(text) || isKeywordLookup(text)) {
-    const stored = askVectors(project.clientId, project.id, text)
-    return { text: stored.answer, planned: false }
+    const stored = askVectors(project.clientId, project.id, text, 4)
+    const fromVectors = closestHits(stored.hits).map(asRagChunk)
+    const retrieved =
+      fromVectors.length > 0
+        ? fromVectors
+        : retrieveChunks(
+            db.chunks.filter((chunk) => chunk.projectId === project.id),
+            project.clientId,
+            project.id,
+            text,
+            4,
+          )
+    const rag = ragAnswer(text, retrieved)
+    if (retrieved.length === 0) return { text: rag.answer, planned: false, citations: [] }
+    const spoken = await speakWithCursor(text, retrieved)
+    const answer = spoken.startsWith('Cursor could not answer') ? rag.answer : spoken
+    return { text: answer, planned: false, citations: rag.citations }
   }
   const saved = addDocument(project, promptFileName(), text)
   if (!saved.ok || saved.document.status !== 'ready') {
@@ -331,7 +373,55 @@ export function projectChat(project: ProjectRecord, message: string): { text: st
   const brief = projectBrief(project.id, saved.document.id)
   const plan = projectPlan(project, saved.document.id)
   const stories = listStories(project.id, saved.document.id)
-  return { text: planSpeech(brief, plan.totalHours, stories), planned: true, documentId: saved.document.id }
+  const planned = planSpeech(brief, plan.totalHours, stories)
+  const reply = await speakWithCursor(`The user described new work: ${text}`, [{ docName: saved.document.name, sectionOrPage: 'Plan', content: planned }])
+  return { text: reply, planned: true, documentId: saved.document.id }
+}
+
+async function speakWithCursor(question: string, hits: { docName: string; sectionOrPage: string; content: string }[]): Promise<string> {
+  try {
+    return await answerWithCursor(
+      question,
+      hits.map((hit) => ({ docName: hit.docName, section: hit.sectionOrPage, content: hit.content })),
+    )
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : 'Cursor could not answer.'
+    console.error(detail)
+    return `Cursor could not answer. ${detail}`
+  }
+}
+
+function closestHits(hits: VectorChunk[]): VectorChunk[] {
+  if (hits.length === 0) return hits
+  const scored = hits as Array<VectorChunk & { score?: number }>
+  const best = Math.max(...scored.map((hit) => Number(hit.score ?? 0)))
+  const close = scored.filter((hit) => best - Number(hit.score ?? 0) <= 0.06)
+  return close.length > 0 ? close : [scored[0]]
+}
+
+function asRagChunk(hit: VectorChunk): RagChunk {
+  return {
+    id: hit.id,
+    clientId: hit.clientId,
+    projectId: hit.projectId,
+    docName: hit.docName,
+    docType: hit.docType,
+    sectionOrPage: hit.sectionOrPage,
+    content: hit.content,
+    quoteSnippet: hit.quoteSnippet || hit.content.slice(0, 280),
+  }
+}
+
+function scopeFromChunks(chunks: RagChunk[]): ScopeStatus {
+  const sections = chunks.map((chunk) => chunk.sectionOrPage.toLowerCase())
+  const out = sections.some((section) => section.includes('out of scope'))
+  const included = sections.some((section) => section.startsWith('in scope'))
+  const open = sections.some((section) => section.startsWith('open'))
+  if (out && included) return 'ambiguous'
+  if (out) return 'out_of_scope'
+  if (included) return 'in_scope'
+  if (open) return 'ambiguous'
+  return 'ambiguous'
 }
 
 function chunkUploadedAt(chunk: ChunkRecord): string {

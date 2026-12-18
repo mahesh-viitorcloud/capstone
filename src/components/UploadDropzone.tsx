@@ -41,12 +41,12 @@ export function UploadDropzone({
       >
         <Upload size={18} />
         <strong>{busy ? 'Storing…' : 'Drop requirement files'}</strong>
-        <p>PDF, Word, Markdown, or text. Text files are stored in the vector database. PDF and Word need a paste until a parser is connected.</p>
+        <p>PDF and text files are read and stored. The chat answers from that text.</p>
         <label className="btn primary">
           Browse
           <input
             type="file"
-            accept=".pdf,.docx,.md,.txt,text/plain"
+            accept=".pdf,.txt,.md,text/plain,application/pdf"
             multiple
             disabled={busy}
             onChange={(event) => {

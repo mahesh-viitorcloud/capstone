@@ -148,10 +148,13 @@ export function fetchDocuments(projectId: string): Promise<RequirementDoc[]> {
   return api<RequirementDoc[]>(`/api/projects/${projectId}/documents`).then((body) => z.array(docSchema).parse(body))
 }
 
-export function uploadDocument(projectId: string, filename: string, text: string): Promise<RequirementDoc> {
+export function uploadDocument(
+  projectId: string,
+  input: { filename: string; text?: string; pdfBase64?: string },
+): Promise<RequirementDoc> {
   return api<RequirementDoc>(`/api/projects/${projectId}/documents`, {
     method: 'POST',
-    body: JSON.stringify({ filename, text }),
+    body: JSON.stringify(input),
   }).then((body) => docSchema.parse(body))
 }
 
@@ -172,12 +175,25 @@ export function fetchMessages(projectId: string, documentId?: string): Promise<S
   return api<ScopeMessage[]>(withDocument(`/api/projects/${projectId}/messages`, documentId)).then((body) => z.array(messageSchema).parse(body))
 }
 
-export function sendChat(projectId: string, message: string): Promise<{ text: string; planned: boolean; documentId?: string }> {
-  return api<{ text: string; planned: boolean; documentId?: string }>(`/api/projects/${projectId}/chat`, {
-    method: 'POST',
-    body: JSON.stringify({ message }),
-  }).then((body) =>
-    z.object({ text: z.string(), planned: z.boolean(), documentId: z.string().optional() }).parse(body),
+export function sendChat(
+  projectId: string,
+  message: string,
+): Promise<{ text: string; planned: boolean; documentId?: string; citations?: z.infer<typeof citationSchema>[] }> {
+  return api<{ text: string; planned: boolean; documentId?: string; citations?: z.infer<typeof citationSchema>[] }>(
+    `/api/projects/${projectId}/chat`,
+    {
+      method: 'POST',
+      body: JSON.stringify({ message }),
+    },
+  ).then((body) =>
+    z
+      .object({
+        text: z.string(),
+        planned: z.boolean(),
+        documentId: z.string().optional(),
+        citations: z.array(citationSchema).optional(),
+      })
+      .parse(body),
   )
 }
 

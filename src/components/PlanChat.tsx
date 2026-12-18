@@ -2,11 +2,13 @@ import { useEffect, useRef, useState } from 'react'
 import type { FormEvent } from 'react'
 import { ApiError } from '../api/client'
 import { useChat } from '../hooks/useWorkspace'
+import type { Citation } from '../types'
 
 type Turn = {
   id: string
   role: 'user' | 'assistant'
   text: string
+  citations?: Citation[]
 }
 
 export function PlanChat({ projectId }: { projectId: string }) {
@@ -27,7 +29,10 @@ export function PlanChat({ projectId }: { projectId: string }) {
     setPrompt('')
     try {
       const reply = await chat.mutateAsync(text)
-      setTurns((current) => [...current, { id: `assistant-${Date.now()}`, role: 'assistant', text: reply.text }])
+      setTurns((current) => [
+        ...current,
+        { id: `assistant-${Date.now()}`, role: 'assistant', text: reply.text, citations: reply.citations },
+      ])
     } catch (error) {
       const message = error instanceof ApiError ? error.message : 'I could not answer that.'
       setTurns((current) => [...current, { id: `assistant-error-${Date.now()}`, role: 'assistant', text: message }])
@@ -38,15 +43,27 @@ export function PlanChat({ projectId }: { projectId: string }) {
     <section className="plan-chat">
       <div className="transcript">
         {turns.length === 0 ? (
-          <p className="muted">Ask about a stored requirement file or pasted notes. The AI answers from the vector database. Describe new work and it is stored there, then planned.</p>
+          <p className="muted">Ask about an uploaded PDF or text file. The assistant answers from those documents and shows the source. Describe new work and it is stored, then planned.</p>
         ) : null}
         {turns.map((turn) => (
           <article key={turn.id} className={turn.role === 'user' ? 'bubble pm' : 'bubble ai'}>
             <p className="who">{turn.role === 'user' ? 'You' : 'AI'}</p>
             <p className="bubble-text">{turn.text}</p>
+            {turn.citations && turn.citations.length > 0 ? (
+              <ul className="citations">
+                {turn.citations.map((citation) => (
+                  <li key={citation.chunkId}>
+                    <span>
+                      {citation.docName} · {citation.sectionOrPage}
+                    </span>
+                    {citation.excerpt}
+                  </li>
+                ))}
+              </ul>
+            ) : null}
           </article>
         ))}
-        {chat.isPending ? <p className="muted">Reading the vector database…</p> : null}
+        {chat.isPending ? <p className="muted">Reading the stored PDF and text notes…</p> : null}
         <div ref={endRef} />
       </div>
       <form className="composer" onSubmit={(event) => void submit(event)}>

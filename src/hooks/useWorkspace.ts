@@ -98,7 +98,7 @@ function refreshProject(queryClient: ReturnType<typeof useQueryClient>, projectI
 export function useUpload(projectId: string) {
   const queryClient = useQueryClient()
   return useMutation({
-    mutationFn: (input: { filename: string; text: string }) => uploadDocument(projectId, input.filename, input.text),
+    mutationFn: (input: { filename: string; text?: string; pdfBase64?: string }) => uploadDocument(projectId, input),
     onSuccess: (document) => {
       if (document.status === 'ready') {
         localStorage.setItem(`draft:${projectId}`, document.id)

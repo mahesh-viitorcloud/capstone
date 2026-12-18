@@ -20,8 +20,17 @@ export function DocsPage() {
       setRows((current) => [...current, { name: file.name, state: 'Uploading' }])
       try {
         setRows((current) => current.map((row) => (row.name === file.name ? { ...row, state: 'Parsing' } : row)))
-        const text = await file.text()
-        const saved = await upload.mutateAsync({ filename: file.name, text })
+        const lower = file.name.toLowerCase()
+        const saved = lower.endsWith('.pdf')
+          ? await upload.mutateAsync({ filename: file.name, pdfBase64: await fileToBase64(file) })
+          : lower.endsWith('.txt') || lower.endsWith('.md') || file.type.startsWith('text/')
+            ? await upload.mutateAsync({ filename: file.name, text: await file.text() })
+            : null
+        if (!saved) {
+          setRows((current) => current.map((row) => (row.name === file.name ? { ...row, state: 'Error' } : row)))
+          setNotice('Upload a PDF or a text file.')
+          continue
+        }
         const state = saved.status === 'ready' ? 'Stored in the vector database' : 'Error'
         setRows((current) => current.map((row) => (row.name === file.name ? { ...row, state } : row)))
       } catch (error) {
@@ -36,7 +45,7 @@ export function DocsPage() {
     <section>
       <header className="page-intro">
         <h1>Client requirement</h1>
-        <p>Drop a requirement file or paste notes and that text is stored in the vector database. Ask in the chat and the AI answers from what is stored. Removing a file keeps it here and takes it out of the vector database. Upload the same file, or a related one, and those stored vectors are updated.</p>
+        <p>Drop a PDF or a text file, or paste notes. The text is stored in the vector database. Ask in the chat and the assistant answers from those files, with the source passage shown. Removing a file keeps it here and takes it out of the vector database. Upload the same file, or a related one, and those stored vectors are updated.</p>
       </header>
       <PlanChat projectId={projectId} />
       <UploadDropzone
@@ -76,4 +85,14 @@ export function DocsPage() {
       </ul>
     </section>
   )
+}
+
+async function fileToBase64(file: File): Promise<string> {
+  const bytes = new Uint8Array(await file.arrayBuffer())
+  let binary = ''
+  const size = 0x8000
+  for (let index = 0; index < bytes.length; index += size) {
+    binary += String.fromCharCode(...bytes.subarray(index, index + size))
+  }
+  return btoa(binary)
 }
